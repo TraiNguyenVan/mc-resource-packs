@@ -1,6 +1,6 @@
 {
   "pack": {
-    "description": "server additional features pack - custom mob sounds",
+    "description": "server additional features pack - custom mob sounds and Alya cat model (requires EMF)",
     "min_format": 97.1,
     "max_format": 97.1
   }
