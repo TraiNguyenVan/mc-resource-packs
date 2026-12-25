@@ -4,6 +4,7 @@ set -eu
 pack="$1"
 version="$2"
 out="dist/${pack}-${version}.zip"
+mkdir -p dist
 rm -f "$out"
 # zip may be absent; use python (stdlib, no external deps)
 python3 - "$pack" "$out" <<'EOF'
