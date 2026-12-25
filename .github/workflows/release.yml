@@ -1,0 +1,204 @@
+name: Release resource pack
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without the v prefix (for example 1.18.0)'
+        required: true
+        type: string
+      pack:
+        description: 'Pack directory to build'
+        required: true
+        type: string
+        default: 'server-additional-features-pack'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PACK: ${{ inputs.pack }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$REF_NAME"
+            case "$tag" in
+              v*) ;;
+              *) echo "Tag '$tag' must start with v" >&2; exit 1 ;;
+            esac
+            version="${tag#v}"
+            pack="server-additional-features-pack"
+          else
+            version="$INPUT_VERSION"
+            pack="$INPUT_PACK"
+            tag="v${version}"
+          fi
+
+          case "$version" in
+            ''|*[!0-9A-Za-z._-]*)
+              echo "Invalid version '$version'" >&2
+              exit 1
+              ;;
+          esac
+          case "$pack" in
+            ''|*/*|.*|..)
+              echo "Invalid pack '$pack'" >&2
+              exit 1
+              ;;
+          esac
+          if [ ! -d "$pack" ] || [ ! -f "$pack/pack.mcmeta" ] || [ ! -f "$pack/assets/minecraft/sounds.json" ]; then
+            echo "Pack directory '$pack' is missing pack.mcmeta or assets/minecraft/sounds.json" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            tag_sha="$(git rev-list -n 1 "$tag")"
+            if [ "$tag_sha" != "$COMMIT_SHA" ]; then
+              echo "Tag $tag points to $tag_sha, not $COMMIT_SHA" >&2
+              exit 1
+            fi
+          fi
+
+          asset="${pack}-${version}.zip"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "pack=$pack" >> "$GITHUB_OUTPUT"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure release tag exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            exit 0
+          fi
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            tag_sha="$(git rev-list -n 1 "$TAG")"
+            if [ "$tag_sha" != "$COMMIT_SHA" ]; then
+              echo "Tag $TAG already exists at $tag_sha, refusing to move it (workflow is at $COMMIT_SHA)" >&2
+              exit 1
+            fi
+            exit 0
+          fi
+          remote_sha="$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}')"
+          if [ -n "$remote_sha" ]; then
+            echo "Tag $TAG already exists on origin at $remote_sha, refusing to move it" >&2
+            exit 1
+          fi
+          git tag "$TAG" "$COMMIT_SHA"
+          git push origin "refs/tags/$TAG"
+
+      - name: Build pack zip
+        env:
+          PACK: ${{ steps.meta.outputs.pack }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ASSET: ${{ steps.meta.outputs.asset }}
+        run: |
+          set -euo pipefail
+          ./build.sh "$PACK" "$VERSION"
+          test -s "dist/$ASSET"
+          python3 -m zipfile -t "dist/$ASSET"
+          sha1sum "dist/$ASSET" | awk '{print $1}' > dist/SHA1
+          sha256sum "dist/$ASSET" | awk '{print $1}' > dist/SHA256
+          python3 - "dist/$ASSET" > dist/CONTENT_SHA256 <<'PY'
+          import hashlib, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              h = hashlib.sha256()
+              for info in sorted(z.infolist(), key=lambda i: i.filename):
+                  if info.is_dir():
+                      continue
+                  h.update(info.filename.encode())
+                  h.update(b"\0")
+                  h.update(z.read(info))
+                  h.update(b"\0")
+              print(h.hexdigest())
+          PY
+          echo "Built dist/$ASSET"
+          cat dist/SHA1
+          cat dist/SHA256
+
+      - name: Publish GitHub Release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ASSET: ${{ steps.meta.outputs.asset }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          asset_path="dist/$ASSET"
+          existing_dir="$(mktemp -d)"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            if gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' | grep -Fxq "$ASSET"; then
+              gh release download "$TAG" --repo "$REPO" --pattern "$ASSET" --dir "$existing_dir"
+              python3 - "$existing_dir/$ASSET" > "$existing_dir/CONTENT_SHA256" <<'PY'
+          import hashlib, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              h = hashlib.sha256()
+              for info in sorted(z.infolist(), key=lambda i: i.filename):
+                  if info.is_dir():
+                      continue
+                  h.update(info.filename.encode())
+                  h.update(b"\0")
+                  h.update(z.read(info))
+                  h.update(b"\0")
+              print(h.hexdigest())
+          PY
+              if cmp -s dist/CONTENT_SHA256 "$existing_dir/CONTENT_SHA256"; then
+                echo "Release $TAG already has identical asset $ASSET; nothing to do."
+                exit 0
+              fi
+              echo "Release $TAG already has different asset $ASSET. Bump the version instead of republishing the same URL." >&2
+              exit 1
+            fi
+            gh release upload "$TAG" "$asset_path" --repo "$REPO"
+          else
+            gh release create "$TAG" "$asset_path" \
+              --repo "$REPO" \
+              --target "$COMMIT_SHA" \
+              --title "v$VERSION" \
+              --generate-notes
+          fi
+
+      - name: Summarize release
+        if: always()
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          ASSET: ${{ steps.meta.outputs.asset }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Release ${TAG}"
+            echo ""
+            echo "- Asset: \`${ASSET}\`"
+            if [ -f dist/SHA1 ]; then
+              echo "- SHA1: \`$(cat dist/SHA1)\`"
+              echo "- SHA256: \`$(cat dist/SHA256)\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
