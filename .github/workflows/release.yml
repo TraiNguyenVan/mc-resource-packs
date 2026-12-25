@@ -120,6 +120,7 @@ jobs:
           ASSET: ${{ steps.meta.outputs.asset }}
         run: |
           set -euo pipefail
+          mkdir -p dist
           ./build.sh "$PACK" "$VERSION"
           test -s "dist/$ASSET"
           python3 -m zipfile -t "dist/$ASSET"
