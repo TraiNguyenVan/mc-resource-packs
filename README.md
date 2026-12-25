@@ -12,7 +12,7 @@ Custom Java Edition resource packs. Each top-level directory is a pack with a
 The source audio recordings remain at the repository root; the pack contains stereo 48 kHz
 high-quality Vorbis copies under its `assets/minecraft/sounds/` directory.
 
-The animated cat models require Entity Model Features (EMF) and Entity Texture Features (ETF). The pack targets Minecraft Java 26.3 (resource pack format 97.1). Adult cats and kittens use matching character skins for each cat variant. The Emilia and Megumin skin arm textures were adapted from classic to slim arms.
+The animated cat models require Entity Model Features (EMF) and Entity Texture Features (ETF). The pack targets Minecraft Java 26.4.1 (resource pack format 104.0). Adult cats and kittens use matching character skins for each cat variant. The Emilia and Megumin skin arm textures were adapted from classic to slim arms.
 
 ### Cat skin credits
 
@@ -39,6 +39,11 @@ The animated cat models require Entity Model Features (EMF) and Entity Texture F
 
 Bump to a new version string for every republish so CDN caches do not serve a
 stale file from the same URL.
+
+Releases are built and published by GitHub Actions (`.github/workflows/release.yml`)
+on `v*` tag pushes or `workflow_dispatch` (`pack` and `version` inputs). The workflow
+attaches `<pack>-<version>.zip` to the `v<version>` GitHub Release and refuses to
+overwrite an asset with different contents.
 
 sound file conversion (reference):
 
